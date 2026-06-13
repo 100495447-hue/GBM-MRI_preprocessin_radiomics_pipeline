@@ -1,0 +1,124 @@
+---
+title: "Modelos mixtos Marta"
+author: "Raquel"
+output:
+  html_document:
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+# CARGAR LIBRERÍAS NECESARIAS Y ESPECIFICAR DIRECTORIO DE TRABAJO
+knitr::opts_chunk$set(echo = TRUE)
+
+knitr::opts_knit$set(root.dir = 'C:/Users/MRS/PILab/MARTA/RADIOMICS/analysis_FC/')
+
+
+library(car)
+library(nlme)
+library(emmeans)
+library(dplyr)
+
+# FOR GRAPHS
+# library(ggplot2)
+# library(ggpubr)
+# library(ggprism)
+# library(ggbeeswarm)
+# library(showtext)
+# font_add_google("Roboto", family = "roboto")
+# font_add_google("Montserrat", family = "montserrat")
+# font_add_google("Noto Sans", family = "noto_sans")
+# showtext_auto()
+# library(ggh4x)
+# library(ggnewscale)
+```
+
+# Load data
+```{r}
+rm(list = ls())
+
+# CARGAR UN CSV
+FC_components_df <- read.csv("./reduced_data_all_regions.csv",
+                                 header = TRUE)
+patient_metadata_df <- read.csv("./patient_metadata.csv",
+                                 header = TRUE)
+
+# Seleccionar las columnas de metadata que quiero unir
+metadata_reduced <- patient_metadata_df %>%
+  select(subject, field_strength)
+
+# Add campo magnetico de cada sujeto
+merged_df <- FC_components_df %>%
+  left_join(metadata_reduced, by = "subject")
+
+# Establecer columnas features como todo lo que no es metadata
+# Subject, field_strength, region, y luego las features
+meta_cols <- c("subject", "field_strength", "region")
+feature_cols <- setdiff(names(merged_df), meta_cols)
+
+merged_df <- merged_df %>%
+  select(subject, field_strength, region, all_of(feature_cols))
+
+# IMPORTANTE: DAR FORMATO DE FACTOR A LO QUE CORRESPONDA
+factor_cols <- c("subject","field_strength", "region")
+merged_df[factor_cols] <- lapply(merged_df[factor_cols], factor) 
+rm(factor_cols)
+
+# Sanity check
+head(merged_df)
+str(merged_df)
+```
+
+# Linear mixed model for 1 variable: original_glrlm_RunEntropy
+```{r}
+# CONSTRUIR EL MODELO
+baseline  <- lme(original_glrlm_RunEntropy ~ 1, 
+                data = merged_df, 
+                random =  ~ 1|subject, 
+                method = "ML",
+                # na.action=na.omit,
+                control = lmeControl(opt="optim"))
+
+AreaModel <- update(baseline, .~. + region)
+FieldModel <- update(AreaModel, .~. + field_strength)
+DoubleInter <- update(FieldModel, .~. + 
+                           region:field_strength 
+                           # , control = lmeControl(opt="optim", maxIter = 100)
+                          )
+DoubleInter.REML <- update(DoubleInter, method = "REML")
+```
+
+```{r}
+# EVALUAR LOS RESIDUOS
+p <- plot(DoubleInter.REML,
+          resid(., scaled = TRUE) ~ fitted(.)|region,
+          abline = 0,
+          pch = 16,
+          col = merged_df$subject,
+          xlab="Fitted values",
+          ylab="Standardised residuals")
+     
+update(p, main = "original_glrlm_RunEntropy")
+plot(DoubleInter.REML)
+```
+
+```{r}
+# VER EFECTOS
+Anova(DoubleInter.REML, type = 3)
+```
+
+```{r}
+# COMPARACIONES POST-HOC ENTRE AREAS
+var.emm <- emmeans(DoubleInter.REML, ~ region / field_strength)
+var.emm.pairs <- pairs(var.emm, simple = "each")
+test(var.emm.pairs[[1]], by = NULL, adjust = "fdr")
+```
+
+```{r}
+# COMPARACIONES POST-HOC ENTRE CAMPOS
+var.emm <- emmeans(DoubleInter.REML, ~ field_strength / region)
+var.emm.pairs <- pairs(var.emm, simple = "each")
+test(var.emm.pairs[[1]], by = NULL, adjust = "fdr")
+```
+
+
+
